@@ -539,6 +539,10 @@
       "os": [
         "linux",
         "darwin"
+      ],
+      "run": [
+        "build the smoke image",
+        "run every binding's smoke test"
       ]
     },
     "ci-packaging.yml/homebrew": {
