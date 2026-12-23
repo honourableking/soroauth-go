@@ -40,6 +40,24 @@ func delegateChain(t *testing.T, depth int, signature func(level int) xdr.ScVal)
 
 func voidSignature(int) xdr.ScVal { return voidVal() }
 
+// deepSubInvocation builds a chain of sub-invocations depth levels deep.
+func deepSubInvocation(depth int) xdr.SorobanAuthorizedInvocation {
+	contractId := xdr.ContractId(xdr.Hash{7})
+	inv := xdr.SorobanAuthorizedInvocation{
+		Function: xdr.SorobanAuthorizedFunction{
+			Type: xdr.SorobanAuthorizedFunctionTypeSorobanAuthorizedFunctionTypeContractFn,
+			ContractFn: &xdr.InvokeContractArgs{
+				ContractAddress: xdr.ScAddress{Type: xdr.ScAddressTypeScAddressTypeContract, ContractId: &contractId},
+				FunctionName:    "f",
+			},
+		},
+	}
+	if depth > 1 {
+		inv.SubInvocations = []xdr.SorobanAuthorizedInvocation{deepSubInvocation(depth - 1)}
+	}
+	return inv
+}
+
 // accountSigWithKeys builds a classic account signature vector whose maps
 // carry the given public keys in the given order.
 func accountSigWithKeys(keys ...[]byte) xdr.ScVal {
@@ -95,6 +113,27 @@ type ruleViolationCase struct {
 
 func ruleViolationCases() []ruleViolationCase {
 	return []ruleViolationCase{
+		{
+			// The depth gate this branch adds has no violation case, which
+			// TestEveryOfflineRuleHasAViolationTest refuses: a rule nobody can
+			// produce a violation for is a rule nobody has shown works.
+			name: "sub-invocation tree deeper than the host's budget",
+			rule: RuleInvocationDepth,
+			entry: func(t *testing.T) xdr.SorobanAuthorizationEntry {
+				entry := entryForArm(t, xdr.SorobanCredentialsTypeSorobanCredentialsAddressV2, 42)
+				// Build one chain MaxDecodeDepth+2 levels deep. The limit is
+				// inclusive, so the tree has to pass it rather than reach it.
+				deepest := entry.RootInvocation
+				deepest.SubInvocations = nil
+				for i := 0; i < MaxDecodeDepth+2; i++ {
+					parent := entry.RootInvocation
+					parent.SubInvocations = []xdr.SorobanAuthorizedInvocation{deepest}
+					deepest = parent
+				}
+				entry.RootInvocation = deepest
+				return entry
+			},
+		},
 		{
 			name: "delegates out of order",
 			rule: RuleDelegateOrder,
@@ -291,6 +330,16 @@ func ruleViolationCases() []ruleViolationCase {
 					return accountSigWithKeys(keyOf(9), keyOf(3))
 				}))
 			},
+		},
+		{
+			name: "sub-invocation tree deeper than MaxDecodeDepth",
+			rule: RuleInvocationDepth,
+			entry: func(t *testing.T) xdr.SorobanAuthorizationEntry {
+				e := withArgs(t)
+				e.RootInvocation = deepSubInvocation(MaxDecodeDepth + 1)
+				return e
+			},
+			also: []error{ErrDecodeLimit},
 		},
 		{
 			name: "create-contract with the Stellar Asset executable",

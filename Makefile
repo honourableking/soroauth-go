@@ -44,7 +44,7 @@ FUZZTIME ?= 30s
 SOAKTIME ?= 2m
 
 # Internal targets: help check-index
-.PHONY: all help check-index branch-policy-check ci-local ci-local-check fmt vet test modules-check matrix matrix-check coverage fuzz soak mutation build server man site md-check md-format vectors vectors-check reproducible-check demo-check diagrams diagrams-check e2e clean parity parity-rust host-probe differential wasm wasm-check wasi-check wasm-budget ts-test jvm-test jvm-native rust-test grpc-test grpc-check freighter-check openapi-test openapi-check action-test action-policy-test audit changelog-check
+.PHONY: all help check-index branch-policy-check ci-local ci-local-check fmt vet test modules-check matrix matrix-check coverage fuzz soak mutation build server man site md-check md-format vectors vectors-check reproducible-check demo-check diagrams diagrams-check e2e clean parity parity-rust host-probe differential threeway wasm wasm-check wasi-check wasm-budget ts-test jvm-test jvm-native rust-test grpc-test grpc-check freighter-check openapi-test openapi-check action-test action-policy-test audit changelog-check
 
 define CI_CHECK_INDEX
 Required: ci / vet and test
@@ -85,10 +85,10 @@ Advisory: ci / wasm and TypeScript
 	go build -o bin/soroauth ./cmd/soroauth
 	./bin/soroauth wasm-budget --out wasm/dist/soroauth.wasm --json
 	cd wasm/ts && npm ci && npm run typecheck && npm test
-Advisory: ci / sdk-main and parity
+	Advisory: ci / sdk-main and parity
 	go build ./...; go vet ./...; go test -race ./...
 	go test -run TestGoldenVectors -v .
-	make vectors-check; make parity; make parity-rust; make differential
+	make vectors-check; make parity; make parity-rust; make differential; make threeway
 Advisory: ci / completions and man page
 	make man-check; make completions-check
 Advisory: ci / spellcheck and release proofs
@@ -117,13 +117,14 @@ help:
 	@echo "  make branch-policy-check  verify the required-check index against .github/branch-protection.json"
 	@echo "  make coverage      measure coverage and enforce the per-package floors"
 	@echo "  make fuzz          run every fuzz target for \$$(FUZZTIME) each (default 30s)"
-	@echo "  make soak          soak the batch signing path for \$$(SOAKTIME) (default 2m, race detector on)"
+	@echo "  make soak          soak the batch and delegate-tree signing paths for \$$(SOAKTIME) (default 2m, race detector on)"
 	@echo "  make mutation      run the mutation testing suite in mutation/ (default timeout 5m, scoped with MUTATION_PACKAGE=...)"
 	@echo "  make md-check      fail if any Markdown file is not prettier-clean"
 	@echo "  make md-format     format every Markdown file in place"
 	@echo "  make build         build the CLI to $(BIN)"
 	@echo "  make server        build the verification service to $(BIN_DIR)/soroauth-server"
 	@echo "  make man           build the CLI and emit its man page to $(BIN_DIR)/soroauth.1"
+	@echo "  make toolchain-versions print the pinned toolchain versions"
 	@echo "  make site          build the browsable documentation site into _site/"
 	@echo "  make vectors       regenerate testdata/vectors from the pinned reference libraries"
 	@echo "  make vectors-check regenerate and fail if the committed vectors changed"
@@ -136,6 +137,7 @@ help:
 	@echo "  make parity-rust   run the Rust stellar-xdr parity harness"
 	@echo "  make host-probe    measure delegate limits and ordering rules against the real Soroban host"
 	@echo "  make differential  regenerate the differential corpus and check it with JS and Python"
+	@echo "  make threeway      replay the committed golden vectors through Go, Rust and Python in one run"
 	@echo "  make wasm          build the js/wasm signing core into wasm/dist/"
 	@echo "  make wasm-check    build the wasm core and prove it matches the golden, differential and fuzz corpora"
 	@echo "  make wasi-check    replay the golden vectors through the wasip1 build under Node WASI"
@@ -251,15 +253,15 @@ fuzz:
 	$(GO) test -run '^$$' -fuzz FuzzCopyRoundTrip -fuzztime $(FUZZTIME) ./internal/xdrcopy
 
 # The long-running counterpart to the race detector: soak_test.go's
-# TestSoakBatchSigning signs batches of the golden vectors from several
-# goroutines, round after round, and after every round asserts the bytes still
-# match the vectors and that goroutines and live heap returned to the baseline
-# taken after the warm-up. It is behind the soak build tag, so no other target
-# compiles it, and it is deliberately not a replacement for `go test -race`
-# or TestCopyConcurrentReuse, only the same properties watched for much longer.
-# The scheduled job in .github/workflows/fuzz.yml runs it for 10 minutes; the
-# reported run and the measured tolerances are in docs/soak.md.
-# Override the budget per run: `make soak SOAKTIME=10m`.
+# TestSoakBatchSigning signs batches of the golden vectors and a delegate
+# tree from several goroutines, round after round, and after every round
+# asserts the bytes still match and that goroutines and live heap returned to
+# the baseline taken after the warm-up. It is behind the soak build tag, so no
+# other target compiles it, and it is deliberately not a replacement for
+# `go test -race` or TestCopyConcurrentReuse, only the same properties watched
+# for much longer. The scheduled job in .github/workflows/fuzz.yml runs it for
+# 10 minutes; the reported run and the measured tolerances are in
+# docs/soak.md. Override the budget per run: `make soak SOAKTIME=10m`.
 soak:
 	$(GO) test -race -tags soak -run TestSoakBatchSigning -soak-duration $(SOAKTIME) -timeout 30m .
 
@@ -419,6 +421,21 @@ differential:
 			python3 testdata/parity-python/parity.py --vectors testdata/differential/regressions; \
 		fi
 
+# The three-way oracle replays the committed golden vectors through Go, Rust
+# and Python in one run and fails on any disagreement, naming the inputs and
+# the differing outputs. It uses the existing pinned Rust and Python harnesses
+# (their --json output) rather than a second copy of either implementation.
+threeway:
+	@command -v python3 >/dev/null 2>&1 || { \
+		echo "python3 is required for the three-way oracle"; \
+		exit 1; \
+	}
+	python3 -m venv .venv-parity
+	. .venv-parity/bin/activate && \
+		pip install -q -r testdata/parity-python/requirements.txt && \
+		python3 -m unittest discover -s testdata/parity-python -p 'test_parity.py' && \
+		go run ./cmd/threeway
+
 # The Rust parity harness recomputes every vector's preimage and payload with
 # the stellar-xdr crate, the same XDR implementation the Soroban host uses. The
 # crate is pinned exactly in Cargo.toml and Cargo.lock, and --locked makes the
@@ -495,11 +512,11 @@ rust-test:
 grpc-test:
 	cd integrations/grpc && $(GO) vet ./... && $(GO) test -race ./...
 
-# The schema sync gate: buf lint plus regeneration, failing when the
+# The schema sync gate: buf lint, buf breaking against the previous release, and regeneration, failing when the
 # committed gen/ differs from what the schema produces. Needs buf and the
 # pinned protoc-gen-go plugins (see integrations/grpc/generate.sh).
 grpc-check:
-	cd integrations/grpc && buf lint && ./generate.sh && git diff --exit-code -- gen/
+	cd integrations/grpc && buf lint && ./breaking.sh && ./generate.sh && git diff --exit-code -- gen/
 
 # The Freighter example's logic (examples/wallet-freighter): classification,
 # wrong-network detection, and the verify-before-use gate. Needs only Node;
@@ -571,11 +588,16 @@ action-policy-test:
 # over. The core is downloaded by a browser, so its size is a property worth
 # failing on rather than noticing later.
 wasm-budget: build wasm
-	$(BIN_DIR)/soroauth wasm-budget --target browser
-	$(BIN_DIR)/soroauth wasm-budget --target wasi
+	$(BIN_DIR)/soroauth wasm-budget --target browser --baseline wasm/size-baseline.browser.json
+	$(BIN_DIR)/soroauth wasm-budget --target wasi --baseline wasm/size-baseline.wasi.json
 
 changelog-check:
 	go run ./scripts/changelog-check/main.go CHANGELOG.md
 
 clean:
 	rm -rf $(BIN_DIR) _site wasm/dist wasm/ts/dist wasm/ts/node_modules .venv-parity
+
+# The versions CI and the dev container use, read from the files that pin them.
+.PHONY: toolchain-versions
+toolchain-versions:
+	@bash .devcontainer/pins.sh

@@ -237,7 +237,9 @@
       "run": [
         "record tool versions",
         "run signing-path benchmarks",
-        "fail on allocation or byte regression"
+        "fail on allocation or byte regression",
+        "check package map is up to date",
+        "check performance doc values are within budget"
       ]
     },
     "ci-parity.yml/js-drift": {
@@ -295,6 +297,23 @@
         "python recomputes every case"
       ]
     },
+    "ci-parity.yml/three-way": {
+      "requires": [
+        "go",
+        "cargo",
+        "python3",
+        "git"
+      ],
+      "os": [
+        "linux",
+        "darwin"
+      ],
+      "run": [
+        "install the pinned python reference",
+        "replay the committed golden vectors through go, rust and python",
+        "negative control: a deliberately broken implementation fails"
+      ]
+    },
     "ci-wasm.yml/wasm": {
       "requires": [
         "go",
@@ -315,7 +334,8 @@
         "typescript wrapper",
         "e2e wasm integration exercise",
         "validate CDN layout and Subresource Integrity hashes",
-        "demo checks"
+        "demo checks",
+        "browser extension tests"
       ]
     },
     "ci-adapters.yml/adapter": {
@@ -450,6 +470,7 @@
         "record tool versions",
         "install the generation plugins",
         "schema lint",
+        "schema breaking-change check",
         "generated code is in sync",
         "gofmt",
         "vet and test"
